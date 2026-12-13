@@ -280,23 +280,22 @@
     clear() { this.events = []; turns.clear(); scheduleRender(); },
   };
 
-  // One "turn" = from the end of what you said (or typed) to the avatar talking back.
-  //   anchor:  when you finished: the end of your voice on the mic when it was measured, else the widget's
-  //            flush_turn / ask / welcome, else the transcript (final) arriving
+  // One "turn" = from the widget's turn command to the avatar's start_speaking.
+  //   from:    flush_turn (tap released) / ask (typed) / welcome; the transcript (final) arriving when the widget
+  //            sent none (hands-free)
   //   final:   your speech transcribed (final)
-  //   text:    the answer's first text (answer_start / answer_chunk): roughly the LLM's time to first token
-  //   speaks:  the avatar's audio heard in this tab (measured); start_speaking when no audio was measured
+  //   text:    the first answer_chunk with text: roughly the LLM's time to first token (answer_start arrives a few ms
+  //            after final, before any text, so it is not used)
+  //   speaks:  start_speaking: the avatar's time to first frame (TTFF)
+  //   heard:   the avatar's audio measured in this tab, shown beside it
   const turns = {
     list: [],
     cur: null,
-    lastMicEnd: null,
-    clear() { this.list = []; this.cur = null; this.lastMicEnd = null; },
+    clear() { this.list = []; this.cur = null; },
     open(kind, t, via) {
       this.close('replaced');
-      const micEnd = this.lastMicEnd;
-      const usesMic = (kind === 'voice' || kind === 'tap') && micEnd !== null && micEnd <= t && t - micEnd < 10000;
-      this.cur = { kind, via, at: t, from: usesMic ? micEnd : t, fromLabel: usesMic ? 'end of your voice (mic)' : via,
-        final: null, text: null, speakMsg: null, heard: null, outcome: '' };
+      this.cur = { kind, via, at: t, from: t, fromLabel: via, final: null, text: null, speakMsg: null, heard: null,
+        outcome: '' };
       this.list.push(this.cur);
       if (this.list.length > MAX_TURNS) this.list.shift();
     },
@@ -309,19 +308,8 @@
       const cur = this.cur;
       if (cur && t - cur.at > TURN_GIVE_UP_MS) this.close('no reply');
       if (ev.src === 'measured') {
-        if (n === 'mic_voice_end') {
-          this.lastMicEnd = t;
-          // the end is known only after the hang time: a turn already opened by flush_turn / final moves back to it
-          const c = this.cur;
-          if (c && (c.kind === 'voice' || c.kind === 'tap') && c.from === c.at && t <= c.at && c.at - t < 10000
-              && c.text === null && c.heard === null) {
-            c.from = t;
-            c.fromLabel = 'end of your voice (mic)';
-          }
-        }
         if (n === 'avatar_voice_start' && this.cur && this.cur.heard === null && t >= this.cur.at - 50) {
           this.cur.heard = t;
-          this.cur.outcome = 'answered';
         }
         return;
       }
@@ -335,8 +323,11 @@
         return;
       }
       if (!this.cur) return;
-      if ((n === 'answer_start' || n === 'answer_chunk') && this.cur.text === null) this.cur.text = t;
-      if (n === 'start_speaking' && this.cur.speakMsg === null) this.cur.speakMsg = t;
+      if (n === 'answer_chunk' && this.cur.text === null && ev.data && ev.data.text) this.cur.text = t;
+      if (n === 'start_speaking' && this.cur.speakMsg === null) {
+        this.cur.speakMsg = t;
+        this.cur.outcome = 'answered';
+      }
       if (this.cur.outcome) return;   // answered: later dropped / error belong to no turn
       if (n === 'dropped') this.close('not heard (dropped)');
       if (n === 'error') this.close('error');
@@ -344,7 +335,7 @@
   };
 
   const since = (turn, t) => (t === null || t === undefined ? null : Math.max(0, t - turn.from));
-  const turnSpeaks = (turn) => since(turn, turn.heard !== null ? turn.heard : turn.speakMsg);
+  const turnSpeaks = (turn) => since(turn, turn.speakMsg);
 
   // ======================================================================================
   // Measuring: getStats every second; audio levels every 100 ms
@@ -835,20 +826,33 @@
     done: 'Reply finished', inactivity_reminder: 'Inactivity reminder', session_timeout: 'Call timed out',
     client_tool_call: 'Tool call', images: 'Images shown', visual: 'Visual shown', profiling: 'Timing report',
     error: 'Error', bye: 'Call ended by server', ended: 'Call ended', el_error: 'Voice provider error',
+    // the agent's own status (duplex)
+    vad: 'Server voice detection', turn: 'Server: your turn is complete', turn_end: 'Server: turn ended',
+    stop: 'Server cut the reply', state: 'Agent state', open: 'Agent connected', waiting: 'Waiting for the avatar',
+    welcome_skipped: 'Greeting skipped',
     // call setup socket
     start: 'Call requested', starting: 'Call starting', live: 'Call live', room: 'Room details received',
-    socket_closed: 'Socket closed',
+    joined: 'Joined the room', socket_closed: 'Setup socket closed',
     // measured here
     peer_connection: 'Connection created', first_video_frame: 'First video frame shown',
     avatar_voice_start: 'Avatar audio heard', avatar_voice_end: 'Avatar audio stopped',
     mic_voice_start: 'You started talking (mic)', mic_voice_end: 'You stopped talking (mic)',
     video_freeze: 'Video froze',
   };
+  // The setup socket reuses a few names with another meaning.
+  function meaningOf(ev) {
+    if (ev.src === 'socket' && ev.name === 'done') return 'Setup finished';
+    if (ev.src === 'socket' && ev.name === 'ready') return 'Avatar ready to join';
+    if (ev.name === 'vad' && ev.data && typeof ev.data.speaking === 'boolean') {
+      return ev.data.speaking ? 'Server heard you start talking' : 'Server heard you stop talking';
+    }
+    return MEANING[ev.name] || '';
+  }
   // Shown with "Show all" only: frequent, rarely what anyone is looking for.
   const NOISY = new Set(['ping', 'pong', 'partial', 'user_transcript', 'tta_chunk', 'playback_progress', 'amplitude',
-    'stt_token', 'profiling']);
+    'stt_token', 'profiling', 'state', 'turn_end', 'reminder_start', 'reminder_stop']);
   // Highlighted: the moments a latency is measured between.
-  const KEY = new Set(['flush_turn', 'ask', 'welcome', 'final', 'answer_start', 'start_speaking', 'avatar_voice_start',
+  const KEY = new Set(['flush_turn', 'ask', 'welcome', 'final', 'start_speaking', 'avatar_voice_start',
     'mic_voice_end', 'first_video_frame', 'interrupt', 'error', 'video_freeze']);
 
   function preview(d) {
@@ -888,30 +892,33 @@
     html += `<div class="card"><h3>Response time · last turn</h3>`;
     if (last) {
       const sp = turnSpeaks(last), tx = since(last, last.text), fi = since(last, last.final);
+      const audioAfter = last.heard !== null && last.speakMsg !== null ? last.heard - last.speakMsg : null;
       html += `<div class="big">` +
-        metric(fi, 'speech → transcript', latencyCls(fi, 600, 1200)) +
-        metric(tx, 'speech → answer text (LLM)', latencyCls(tx, 1200, 2500)) +
-        metric(sp, 'speech → avatar talks', latencyCls(sp, 2000, 3500)) + `</div>` +
-        `<div class="note">Measured from: ${esc(last.fromLabel)}${last.heard === null && last.speakMsg !== null ? ' · avatar time from start_speaking (no audio measured)' : ''}${last.outcome && last.outcome !== 'answered' ? ` · ${esc(last.outcome)}` : ''}</div>`;
+        metric(sp, `${last.fromLabel} → start_speaking (TTFF)`, latencyCls(sp, 2000, 3500)) +
+        metric(tx, `${last.fromLabel} → answer text (LLM)`, latencyCls(tx, 1200, 2500)) +
+        metric(fi, `${last.fromLabel} → transcript`, latencyCls(fi, 600, 1200)) + `</div>` +
+        `<div class="note">${audioAfter !== null ? `Avatar audio heard ${ms(Math.abs(audioAfter))} ${audioAfter >= 0 ? 'after' : 'before'} start_speaking` : 'Avatar audio not measured for this turn'}` +
+        `${last.outcome && last.outcome !== 'answered' ? ` · ${esc(last.outcome)}` : ''}</div>`;
     } else {
       html += `<div class="muted">Talk to the avatar or type a question: each turn is timed here.</div>`;
     }
     html += `</div>`;
 
     if (done.length > 1) {
-      html += `<div class="card"><h3>All turns (${done.length})</h3><table><tr><th>#</th><th>transcript</th><th>answer text</th><th>avatar talks</th></tr>` +
+      html += `<div class="card"><h3>All turns (${done.length})</h3><table><tr><th>#</th><th>from</th><th>TTFF</th><th>answer text</th><th>transcript</th></tr>` +
         done.slice(-8).map((x, i) => {
           const sp = turnSpeaks(x), tx = since(x, x.text), fi = since(x, x.final);
-          return `<tr><td>${done.length - Math.min(8, done.length) + i + 1}</td><td class="${latencyCls(fi, 600, 1200)}">${ms(fi)}</td>` +
-            `<td class="${latencyCls(tx, 1200, 2500)}">${ms(tx)}</td><td class="${latencyCls(sp, 2000, 3500)}">${ms(sp)}</td></tr>`;
+          return `<tr><td>${done.length - Math.min(8, done.length) + i + 1}</td><td class="muted">${esc(x.fromLabel)}</td>` +
+            `<td class="${latencyCls(sp, 2000, 3500)}">${ms(sp)}</td><td class="${latencyCls(tx, 1200, 2500)}">${ms(tx)}</td>` +
+            `<td class="${latencyCls(fi, 600, 1200)}">${ms(fi)}</td></tr>`;
         }).join('') +
-        `<tr><td class="muted">median</td><td>${ms(median(done.map((x) => since(x, x.final))))}</td>` +
-        `<td>${ms(median(done.map((x) => since(x, x.text))))}</td><td>${ms(median(done.map(turnSpeaks)))}</td></tr></table></div>`;
+        `<tr><td class="muted">median</td><td></td><td>${ms(median(done.map(turnSpeaks)))}</td>` +
+        `<td>${ms(median(done.map((x) => since(x, x.text))))}</td><td>${ms(median(done.map((x) => since(x, x.final))))}</td></tr></table></div>`;
     }
 
     html += `<div class="card"><h3>Call start</h3>` +
       line('First video frame', firstFrame ? `${ms(firstFrame.data.after_ms)} after connecting` : 'not yet') +
-      line('Greeting heard', greet && turnSpeaks(greet) !== null ? `${ms(turnSpeaks(greet))} after it was asked for` : '–') +
+      line('Greeting: welcome → start_speaking', greet && turnSpeaks(greet) !== null ? ms(turnSpeaks(greet)) : '–') +
       `</div>`;
     return html;
   }
@@ -935,7 +942,7 @@
         : ev.dir === 'in' ? '<span class="d in" title="received">←</span>' : '<span class="d m" title="measured in this tab">●</span>';
       const gap = prev !== null && ev.t - prev >= 200 ? `<span class="gap">+${ms(ev.t - prev)}</span>` : '';
       prev = ev.t;
-      const meaning = MEANING[ev.name] || '';
+      const meaning = meaningOf(ev);
       const pv = preview(ev.data);
       const open = expanded.has(ev.id);
       return `<div class="ev ${KEY.has(ev.name) ? 'key' : ''}" data-ev="${esc(ev.id)}"><span class="t">${clock(ev.t)}</span>${dir}` +
@@ -966,10 +973,12 @@
   }
 
   function copyLog(btn) {
-    const lines = ['# turns (ms from the end of your speech)'];
+    const lines = ['# turns (ms from the widget\'s flush_turn / ask / welcome, or the transcript when it sent none)'];
     for (const x of turns.list) {
-      lines.push(JSON.stringify({ kind: x.kind, at: clock(x.at), from: x.fromLabel, transcript_ms: since(x, x.final),
-        answer_text_ms: since(x, x.text), avatar_talks_ms: turnSpeaks(x), outcome: x.outcome }));
+      lines.push(JSON.stringify({ kind: x.kind, at: clock(x.at), from: x.fromLabel, ttff_ms: turnSpeaks(x),
+        answer_text_ms: since(x, x.text), transcript_ms: since(x, x.final),
+        audio_heard_after_start_speaking_ms: x.heard !== null && x.speakMsg !== null ? Math.round(x.heard - x.speakMsg) : null,
+        outcome: x.outcome }));
     }
     lines.push('# events');
     for (const ev of store.events.slice().sort((a, b) => a.t - b.t)) {

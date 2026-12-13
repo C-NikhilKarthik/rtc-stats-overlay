@@ -16,13 +16,13 @@ The panel floats over the whole page and can be dragged anywhere in the tab. A c
 ## Tabs
 **Summary**, for testers:
 - **Call quality:** a green / amber / red line each for the avatar's video (size, fps, freezes), its audio (clear or choppy), your mic upload and the network (round trip, loss), and one overall Good / Fair / Poor at the top.
-- **Response time, last turn:** from the end of what you said to
-  - **transcript:** your speech understood (`final`);
-  - **answer text (LLM):** the answer's first text (`answer_start` / first `answer_chunk`), roughly the language model's time to first token;
-  - **avatar talks:** the avatar's voice actually heard in the tab.
-  "Measured from" says where the clock started: the end of your voice on the mic (measured), else the tap release (`flush_turn`), a typed question (`ask`) or the transcript arriving. Green / amber / red: under 0.6 / 1.2 s (transcript), 1.2 / 2.5 s (answer text), 2 / 3.5 s (avatar talks).
+- **Response time, last turn:** from the widget's `flush_turn` (tap released) to
+  - **start_speaking (TTFF):** the avatar's first frame of the reply;
+  - **answer text (LLM):** the first `answer_chunk` with text, roughly the language model's time to first token (`answer_start` comes a few ms after `final`, before any text, so it is not used);
+  - **transcript:** your speech understood (`final`).
+  A typed question starts the clock at `ask`; hands-free (no `flush_turn`) at `final`. The panel names the start in each label. Below the numbers: how long after `start_speaking` the avatar's audio was actually heard in the tab. Green / amber / red: under 2 / 3.5 s (TTFF), 1.2 / 2.5 s (answer text), 0.6 / 1.2 s (transcript).
 - **All turns:** the last 8 turns and the median of each.
-- **Call start:** time from the connection to the first video frame, and the greeting's time.
+- **Call start:** time from the connection to the first video frame, and the greeting's `welcome` → `start_speaking`.
 
 **Timeline**, for debugging: every message sent (→) and received (←) over the call's data channel (LiveKit's included: the JSON inside each packet is shown), the setup WebSocket's messages, and what the tool measures itself (●): first video frame, avatar audio heard / stopped, you started / stopped talking, video freezes. Each line has its time to the millisecond, a plain-English meaning and the gap since the previous line. Click a line for the full message. **Show all** adds the frequent ones (pings, partial transcripts, every answer chunk). **Copy log** copies the turns and every message as JSON lines, to paste into a bug report.
 
@@ -30,7 +30,7 @@ The panel floats over the whole page and can be dragged anywhere in the tab. A c
 
 ## How things are measured
 - **Avatar audio heard:** the received audio's level, checked every 100 ms (`getSynchronizationSources`). The avatar's audio and video are one stream, so this is also when its face starts talking.
-- **Your voice:** the mic track's level, read every 100 ms by a Web Audio analyser that is not connected to the speakers. Before the page has had a click it falls back to the mic's WebRTC stats, which lag by about 0.4 s.
+- **Your voice** (Timeline only): the mic track's level, read every 100 ms by a Web Audio analyser that is not connected to the speakers. Before the page has had a click it falls back to the mic's WebRTC stats, which lag by about 0.4 s.
 - **Messages:** the times are when the page called `send` or when the message arrived in the tab.
 
 ## Controls

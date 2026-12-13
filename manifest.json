@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RTC Stats Overlay",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Live WebRTC overlay: call quality at a glance, a timed log of data-channel messages, and response-time measurements.",
   "content_scripts": [
     {
